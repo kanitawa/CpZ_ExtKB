@@ -75,24 +75,27 @@ Bluetooth 機器管理の所在と本プロジェクト側 UI の責務につい
 
 ## 4. 追加調査計画（実装前フェーズ）
 
-### フェーズ 0：前提条件の確認
+### フェーズ 0：前提条件の確認（完了）
 
-1. **SSH 接続情報および権限の確認**: CardputerZero 実機への接続先・認証情報の確認、および `input` / `video` グループ権限、`sudo` 権限の確認を行う。
-2. **実機環境の現状確認**: 先行検証時の試作スクリプト・`udev` ルール・`APPLaunch.service` ドロップインの残存有無を確認する。
+1. **SSH 接続情報および権限の確認（完了）**: `kanitawa@10.77.0.202`（秘密鍵：`id_ed25519_cpz`）にて接続を確認。`input` / `video` グループ所属および `sudo NOPASSWD` が有効である。
+2. **実機環境の現状確認（完了）**: `APPLaunch.service` のユーザー側ドロップインはなく、標準状態で稼働している（`/proc/<APPLaunch_PID>/fd` は `/dev/input/event3` のみを開いている）。
 
-### フェーズ 1：SSH 経由で完結する調査
+### フェーズ 1：SSH 経由で完結する調査（完了）
 
-1. **`System` アプリの Bluetooth 実装および `APPLaunch` アプリ登録仕様の確認**:
-   - `/usr/share/APPLaunch/` 配下等を確認し、`System` アプリ内の Bluetooth 設定が内部で実行している処理（`trust` の有無、パスキー／エージェント対応等）を特定する。
-   - `APPLaunch` ホーム画面へのアプリ追加方法（`.desktop` 等の配置規則、`Terminal=true` と通常 GUI アプリの起動仕様）を確認する。
-2. **キーマップおよびサービス起動順序の確認**:
-   - `/usr/share/keymaps/tca8418_keypad_m5stack_keymap.map` の内容を読み取り、標準 USB / Bluetooth キーボードのキーコード（記号・`Fn` 等）と干渉する定義がないか確認する。
-   - `/usr/lib/systemd/user/APPLaunch.service` およびシステム側 `systemd` ユニットの依存関係を確認し、`/dev/input/cpz-merged-kbd` の生成完了を保証する起動順序を設計するための一次情報を取得する。
-3. **仮想キーボードによる修飾キー・リピート・二重入力の検証**:
-   - テスト用 `/dev/uinput` デバイスおよび試作ブリッジを用い、内蔵 `CLI`（`UISTPage`）上で `Shift` による大文字・記号入力、`Ctrl+C`、キー長押しリピート（`EV_KEY` value `2`）の伝達を `/dev/fb0` スクリーンショット等で確認する。
-   - `EVIOCGRAB` なしの場合の Wayland（`labwc`）および Linux TTY での二重入力有無と、`EVIOCGRAB` または `udev`（`LIBINPUT_IGNORE_DEVICE` 等）による制御要否を確認する。
+1. **`System` アプリの Bluetooth 実装および `APPLaunch` アプリ登録仕様の確認（完了）**:
+   - `M5CardputerZero-APPLaunch` バイナリ内に `LvSettingBluetoothPage3`、`BtDiscoveryStart` / `BtPair` / `BtConnect` / `Trusted` / `AgentPromptRequest`（`Bluetooth Passkey` / `Bluetooth PIN Code` / `Confirm Bluetooth pairing`）が実装されていることを確認した。
+   - `/usr/share/APPLaunch/applications/*.desktop` に標準 `[Desktop Entry]` 形式（`Name`, `Exec`, `Terminal=true|false`, `Icon`, `Type=Application`）でアプリが登録されていることを確認した。
+2. **Wayland 分離・キーマップおよびサービス起動順序の確認（完了）**:
+   - `/etc/udev/rules.d/99-cardputer-zero-keyboard.rules` により内蔵 `tca8418c` に `ENV{ID_SEAT}="seat-cardputer-zero"` が付与されており、Wayland（`seat0`）から分離されていることを確認した。仮想デバイス `/dev/input/cpz-merged-kbd` にも `ENV{ID_SEAT}="seat-cardputer-zero"` を付与する方針が有効である。
+   - `/usr/share/keymaps/tca8418_keypad_m5stack_keymap.map`（44 行）の定義、および `/usr/lib/systemd/user/APPLaunch.service`（`After=pipewire-pulse.service`）の定義を確認した。
+3. **仮想キーボードによる修飾キー・記号・リピート・二重入力の検証（完了・重大な設計要件が判明）**:
+   - テスト用 `/dev/uinput` デバイスおよび試作ブリッジを用い、内蔵 `CLI`（`UISTPage`）上で `/dev/fb0` スクリーンショットによる実測を行った。
+   - `Shift` による大文字入力（`A`）および `Ctrl+C`（`^C` による `sleep 5` 中断）は正常に動作した。
+   - 一方、`APPLaunch` 起動ログに `[KBD] loaded 32 TCA8418 keymap entries from /usr/share/keymaps/tca8418_keypad_m5stack_keymap.map` が出力されており、仮想キーボードから `a A ; , . / [ ] - =` を送出した結果、画面には **`aA#&*(!@-=`** と出力された。標準キーコード `26, 27, 39, 40, 41, 43, 51, 52, 53`（`[ ] ; ' ` \ , . /`）が記号に化けるため、**入力統合ブリッジには外付けキーボードの記号キーコードを `tca8418_keypad_m5stack_keymap.map` 上の対応キーコードへ変換するリマップ機能が必須**であることが判明した。
+   - キーリピート（`EV_KEY` value `2`）については、50ms 間隔で 2 回送出したテストでは `x` が 1 文字のみ出力された（`APPLaunch` 側で独自タイマー判定している可能性がある）。
+   - 検証後、実機上のテスト用設定はすべて撤去し、原状回復を完了した。
 
-### フェーズ 2：物理キーボードを用いた実機調査
+### フェーズ 2：物理キーボードを用いた実機調査（未実施・次フェーズ）
 
 1. **有線 USB キーボードの実測補完**:
    - 物理接続時の `udevadm info` 属性確認、および試作ブリッジ経由での `APPLaunch` / `CLI` 入力（文字・記号・修飾キー・抜去時の挙動）を確認する。
