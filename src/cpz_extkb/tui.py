@@ -21,9 +21,11 @@ from typing import Any, Dict, List, Tuple
 from .config import CONFIG_PATH, STATUS_PATH, load_config, load_status, save_config
 
 WIDTH = 45
-DROPIN_DIR = Path.home() / ".config/systemd/user/APPLaunch.service.d"
-DROPIN_FILE = DROPIN_DIR / "99-cpz-extkb.conf"
-DROPIN_TEMPLATE = Path("/usr/local/share/cpz-extkb/99-cpz-extkb.conf")
+USER_DROPIN_DIR = Path.home() / ".config/systemd/user/APPLaunch.service.d"
+USER_DROPIN_FILE = USER_DROPIN_DIR / "99-cpz-extkb.conf"
+SYS_DROPIN_DIR = Path("/etc/systemd/user/APPLaunch.service.d")
+SYS_DROPIN_FILE = SYS_DROPIN_DIR / "99-cpz-extkb.conf"
+DROPIN_TEMPLATE = Path("/usr/share/cpz-extkb/99-cpz-extkb.conf")
 SERVICE_NAME = "cpz-extkb-bridge.service"
 
 # ANSI styles (raspi-config inspired)
@@ -120,24 +122,49 @@ def request_exit_dismiss(status: Dict[str, Any]) -> None:
 
 
 def toggle_safe_mode(enable_safe_mode: bool) -> Tuple[bool, str]:
+    default_dropin = (
+        "[Service]\n"
+        "ExecStartPre=-/usr/libexec/cpz-extkb-wait-device.sh\n"
+        "Environment=APPLAUNCH_LINUX_KEYBOARD_DEVICE=/dev/input/cpz-merged-kbd\n"
+        "Environment=LV_LINUX_KEYBOARD_DEVICE=/dev/input/cpz-merged-kbd\n"
+    )
     try:
         if enable_safe_mode:
-            DROPIN_FILE.unlink(missing_ok=True)
+            USER_DROPIN_FILE.unlink(missing_ok=True)
+            if SYS_DROPIN_FILE.exists():
+                res = subprocess.run(
+                    ["sudo", "-n", "rm", "-f", str(SYS_DROPIN_FILE)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if res.returncode != 0:
+                    return False, "Drop-in remove failed"
         else:
-            DROPIN_DIR.mkdir(parents=True, exist_ok=True)
-            if DROPIN_TEMPLATE.exists():
-                DROPIN_FILE.write_text(
-                    DROPIN_TEMPLATE.read_text(encoding="utf-8"),
-                    encoding="utf-8",
+            content = (
+                DROPIN_TEMPLATE.read_text(encoding="utf-8")
+                if DROPIN_TEMPLATE.exists()
+                else default_dropin
+            )
+            res = subprocess.run(
+                ["sudo", "-n", "install", "-d", "-m", "0755", str(SYS_DROPIN_DIR)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if res.returncode == 0:
+                res2 = subprocess.run(
+                    ["sudo", "-n", "tee", str(SYS_DROPIN_FILE)],
+                    input=content,
+                    text=True,
+                    capture_output=True,
+                    check=False,
                 )
+                if res2.returncode != 0:
+                    return False, "Drop-in restore failed"
             else:
-                DROPIN_FILE.write_text(
-                    "[Service]\n"
-                    "ExecStartPre=-/usr/local/libexec/cpz-extkb-wait-device.sh\n"
-                    "Environment=APPLAUNCH_LINUX_KEYBOARD_DEVICE=/dev/input/cpz-merged-kbd\n"
-                    "Environment=LV_LINUX_KEYBOARD_DEVICE=/dev/input/cpz-merged-kbd\n",
-                    encoding="utf-8",
-                )
+                USER_DROPIN_DIR.mkdir(parents=True, exist_ok=True)
+                USER_DROPIN_FILE.write_text(content, encoding="utf-8")
     except OSError as exc:
         return False, f"Drop-in err: {exc.strerror or 'io'}"
 
@@ -247,7 +274,7 @@ class ExtKBTui:
         self.status = load_status(STATUS_PATH)
 
     def _safe_mode_active(self) -> bool:
-        return not DROPIN_FILE.exists()
+        return (not SYS_DROPIN_FILE.exists()) and (not USER_DROPIN_FILE.exists())
 
     def _render_main(self) -> None:
         running = is_bridge_running(self.status)

@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=ExtKB
-Exec=/usr/local/bin/cpz-extkb-tui
+Exec=/usr/bin/cpz-extkb-tui
 Terminal=true
 Icon=share/images/extkb_100.png
 Type=Application

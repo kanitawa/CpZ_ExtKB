@@ -5,7 +5,7 @@ Before=graphical.target display-manager.service
 
 [Service]
 Type=simple
-Environment=PYTHONPATH=/usr/local/lib/cpz-extkb
+Environment=PYTHONPATH=/usr/lib/cpz-extkb
 ExecStart=/usr/bin/python3 -m cpz_extkb.bridge
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
