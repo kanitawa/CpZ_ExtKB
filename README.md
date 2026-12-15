@@ -13,10 +13,11 @@ M5Stack CardputerZero（Raspberry Pi Compute Module Zero / Raspberry Pi OS）の
   - `APPLaunch` ホーム画面から起動でき、内蔵 LCD の `45 桁 × 10 行` 画面・内蔵キーボードのみで全操作が完結する。
   - モード切替（`APPLaunch (Excl)` ⇔ `OFF (Pass HDMI)`）、キー配列切替（`JP` / `US`）、接続中デバイス表示＆キー入力テスト、Safe Mode（内蔵キーボード直結への安全な切り戻し）を提供する。
 
-## 対応キーボード・検証状況
+## 対応キーボード・動作前提
 
 - **有線 USB キーボード**: 実機にて動作確認済み（文字・修飾キー・JP 記号・テンキー／NumLock・ホットプラグ着脱・OS 再起動後の自動起動）。
 - **Bluetooth キーボード**: `System` → `Bluetooth` で接続した機器が Linux 上で `ID_INPUT_KEYBOARD=1` として露出されれば、同様に自動認識・入力できる設計となっているが、**Bluetooth キーボード実機での動作は未検証** である。
+- **`sudo`（`NOPASSWD`）に関する注意**: `ExtKB` 管理アプリからの設定即時反映、終了時の自動復帰処理、および Safe Mode 切替は、実行ユーザーがパスワードなし `sudo`（`NOPASSWD`）および `input` グループ権限を持つことを前提としている（M5Imager 等で構築した標準の初期ユーザー環境では既定で有効）。`NOPASSWD` を無効化している環境では、`ExtKB` アプリからの設定反映・Safe Mode 切替が機能しないため、必要に応じて `sudoers` を設定するか、コマンドラインから `/etc/cpz-extkb/config.json` の編集および `sudo systemctl reload cpz-extkb-bridge.service` を実行すること。
 
 ## インストール方法（`.deb` パッケージ）
 
@@ -71,3 +72,7 @@ bash scripts/build_deb.sh
 ## ライセンス
 
 [MIT License](./LICENSE)
+
+---
+
+本リポジトリは Gemini 4 Neon + Antigravity 2.40.1 にて開発された。
