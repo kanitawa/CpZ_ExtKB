@@ -1,0 +1,17 @@
+[Unit]
+Description=CardputerZero External Keyboard Input Integration Bridge
+After=systemd-udevd.service local-fs.target
+Before=graphical.target display-manager.service
+
+[Service]
+Type=simple
+Environment=PYTHONPATH=/usr/local/lib/cpz-extkb
+ExecStart=/usr/bin/python3 -m cpz_extkb.bridge
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=1
+RuntimeDirectory=cpz-extkb
+RuntimeDirectoryMode=0755
+
+[Install]
+WantedBy=multi-user.target

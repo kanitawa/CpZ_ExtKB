@@ -1,0 +1,128 @@
+"""Generate a crisp 100x100 RGBA transparent PNG icon for APPLaunch (extkb_100.png).
+
+Uses pure Python stdlib (zlib + struct) with 4x supersampling for clean edges.
+"""
+
+from __future__ import annotations
+
+import struct
+import zlib
+from pathlib import Path
+
+W = 100
+H = 100
+SS = 4  # 4x4 supersampling
+
+
+def in_rounded_rect(x: float, y: float, x0: float, y0: float, x1: float, y1: float, r: float) -> bool:
+    if x < x0 or x > x1 or y < y0 or y > y1:
+        return False
+    cx = min(max(x, x0 + r), x1 - r)
+    cy = min(max(y, y0 + r), y1 - r)
+    return (x - cx) ** 2 + (y - cy) ** 2 <= r * r
+
+
+def sample_color(x: float, y: float) -> tuple[int, int, int, int]:
+    # Colors matched to dark CardputerZero APPLaunch launcher cards:
+    # Cyan keyboard outline/body + bright white/yellow USB plug
+    CYAN = (56, 189, 248, 255)       # #38BDF8
+    DARK_FILL = (15, 23, 42, 255)    # #0F172A
+    KEY_FILL = (224, 242, 254, 255)  # #E0F2FE
+    PLUG_BODY = (250, 204, 21, 255)  # #FACC15 (amber/yellow accent)
+    PLUG_METAL = (226, 232, 240, 255)  # #E2E8F0
+    CABLE = (148, 163, 184, 255)     # #94A3B8
+
+    # USB plug metal tip (top center)
+    if in_rounded_rect(x, y, 44, 6, 56, 15, 1.5):
+        # Two tiny dark pin slots
+        if (46.5 <= x <= 48.5 and 8.5 <= y <= 11.5) or (51.5 <= x <= 53.5 and 8.5 <= y <= 11.5):
+            return DARK_FILL
+        return PLUG_METAL
+
+    # USB plug hood
+    if in_rounded_rect(x, y, 41, 14, 59, 27, 3.0):
+        return PLUG_BODY
+
+    # Short cable stem connecting plug to keyboard body
+    if in_rounded_rect(x, y, 47.5, 26, 52.5, 39, 1.5):
+        return CABLE
+
+    # Keyboard outer frame
+    if in_rounded_rect(x, y, 8, 37, 92, 88, 10.0):
+        # Keyboard inner dark cavity
+        if in_rounded_rect(x, y, 13, 42, 87, 83, 6.0):
+            # Row 1: 5 keys
+            for i in range(5):
+                kx0 = 18 + i * 13.5
+                if in_rounded_rect(x, y, kx0, 47, kx0 + 10.0, 56, 2.2):
+                    return KEY_FILL
+            # Row 2: 5 keys
+            for i in range(5):
+                kx0 = 18 + i * 13.5
+                if in_rounded_rect(x, y, kx0, 60, kx0 + 10.0, 69, 2.2):
+                    return KEY_FILL
+            # Row 3: side keys + wide spacebar
+            if in_rounded_rect(x, y, 18, 72.5, 28, 79.5, 2.2):
+                return CYAN
+            if in_rounded_rect(x, y, 31.5, 72.5, 68.5, 79.5, 2.2):
+                return KEY_FILL
+            if in_rounded_rect(x, y, 72, 72.5, 82, 79.5, 2.2):
+                return CYAN
+            return DARK_FILL
+        return CYAN
+
+    return (0, 0, 0, 0)
+
+
+def write_png(path: Path, width: int, height: int, rgba_rows: list[bytes]) -> None:
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", crc)
+
+    raw = b"".join(b"\x00" + row for row in rgba_rows)
+    ihdr = struct.pack("!IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", zlib.compress(raw, level=9))
+        + chunk(b"IEND", b"")
+    )
+    path.write_bytes(png)
+
+
+def main() -> None:
+    rows: list[bytes] = []
+    inv_n = 1.0 / (SS * SS)
+    for py in range(H):
+        row = bytearray(W * 4)
+        for px in range(W):
+            ra = ga = ba = aa = 0.0
+            for sy in range(SS):
+                y = py + (sy + 0.5) / SS
+                for sx in range(SS):
+                    x = px + (sx + 0.5) / SS
+                    r, g, b, a = sample_color(x, y)
+                    af = a / 255.0
+                    ra += r * af
+                    ga += g * af
+                    ba += b * af
+                    aa += af
+            out_a = aa * inv_n
+            if out_a > 1e-6:
+                out_r = min(255, int(round((ra * inv_n) / out_a)))
+                out_g = min(255, int(round((ga * inv_n) / out_a)))
+                out_b = min(255, int(round((ba * inv_n) / out_a)))
+                out_ai = min(255, int(round(out_a * 255.0)))
+            else:
+                out_r = out_g = out_b = out_ai = 0
+            idx = px * 4
+            row[idx : idx + 4] = bytes((out_r, out_g, out_b, out_ai))
+        rows.append(bytes(row))
+
+    out_path = Path(__file__).resolve().parent.parent / "system" / "extkb_100.png"
+    write_png(out_path, W, H, rows)
+    print(f"Generated {out_path} ({out_path.stat().st_size} bytes)")
+
+
+if __name__ == "__main__":
+    main()
