@@ -20,7 +20,16 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from .config import CONFIG_PATH, STATUS_PATH, load_config, write_status
-from .keymaps import EV_KEY, EV_LED, EV_SYN, LED_NUML, SYN_REPORT, ExternalKeyTranslator
+from .keymaps import (
+    EV_KEY,
+    EV_LED,
+    EV_SYN,
+    KEY_LEFTSHIFT,
+    KEY_RIGHTSHIFT,
+    LED_NUML,
+    SYN_REPORT,
+    ExternalKeyTranslator,
+)
 
 VIRTUAL_DEVICE_NAME = "cpz-merged-kbd"
 INTERNAL_DEVICE_NAME = "tca8418c"
@@ -109,6 +118,7 @@ class KeyboardBridge:
     def __init__(self) -> None:
         self.running = True
         self.reload_requested = False
+        self.dismiss_times: List[float] = []
         self.cfg = load_config(CONFIG_PATH)
         self.translator = ExternalKeyTranslator(layout=self.cfg["layout"])
         self.out_fd: Optional[int] = None
@@ -121,6 +131,30 @@ class KeyboardBridge:
 
     def _on_reload(self, _signum: int, _frame: object) -> None:
         self.reload_requested = True
+
+    def _on_dismiss(self, _signum: int, _frame: object) -> None:
+        # Schedule two harmless Shift taps after a Terminal=true TUI exits:
+        # UISTPage sets waiting_for_exit_key on its poll timer and may ignore
+        # the first key release, while extra Shift taps on home are a no-op.
+        now = time.time()
+        self.dismiss_times = [now + 0.25, now + 0.45]
+
+    def _emit_dismiss_tap(self) -> None:
+        if self.out_fd is None:
+            return
+        tap_key = (
+            KEY_RIGHTSHIFT
+            if KEY_LEFTSHIFT in self.translator.phys_shifts
+            else KEY_LEFTSHIFT
+        )
+        if tap_key in self.translator.phys_shifts:
+            return
+        emit_event(self.out_fd, EV_KEY, tap_key, 1)
+        emit_event(self.out_fd, EV_SYN, SYN_REPORT, 0)
+        time.sleep(0.03)
+        emit_event(self.out_fd, EV_KEY, tap_key, 0)
+        emit_event(self.out_fd, EV_SYN, SYN_REPORT, 0)
+        LOG.info("Emitted Shift tap (code=%d) to dismiss terminal exit prompt", tap_key)
 
     def _should_grab(self) -> bool:
         return bool(self.cfg["enabled"] and self.cfg["grab"])
@@ -279,6 +313,7 @@ class KeyboardBridge:
         signal.signal(signal.SIGTERM, self._on_stop)
         signal.signal(signal.SIGINT, self._on_stop)
         signal.signal(signal.SIGHUP, self._on_reload)
+        signal.signal(signal.SIGUSR1, self._on_dismiss)
 
         self.out_fd = create_virtual_keyboard(VIRTUAL_DEVICE_NAME)
         LOG.info("Created virtual keyboard %s", VIRTUAL_DEVICE_NAME)
@@ -295,14 +330,19 @@ class KeyboardBridge:
                     self._reload_config()
 
                 now = time.time()
+                while self.dismiss_times and now >= self.dismiss_times[0]:
+                    self.dismiss_times.pop(0)
+                    self._emit_dismiss_tap()
+
                 if now - last_scan >= SCAN_INTERVAL_SEC:
                     if self._scan_devices():
                         self._publish_status()
                     last_scan = now
 
                 fds = list(self.devices.keys())
+                sel_timeout = 0.05 if self.dismiss_times else 0.2
                 try:
-                    readable, _, _ = select.select(fds, [], [], 0.2)
+                    readable, _, _ = select.select(fds, [], [], sel_timeout)
                 except InterruptedError:
                     continue
                 except OSError:

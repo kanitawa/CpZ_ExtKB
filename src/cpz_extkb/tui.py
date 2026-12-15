@@ -102,6 +102,23 @@ def persist_and_reload(cfg: Dict[str, Any]) -> Tuple[bool, str]:
     return True, "Saved & Applied"
 
 
+def request_exit_dismiss(status: Dict[str, Any]) -> None:
+    """Signal the bridge (SIGUSR1) to emit a harmless Shift tap after TUI exits."""
+    pid = status.get("pid")
+    if not isinstance(pid, int) or pid <= 0:
+        return
+    try:
+        subprocess.run(
+            ["sudo", "-n", "kill", "-USR1", str(pid)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=1.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def toggle_safe_mode(enable_safe_mode: bool) -> Tuple[bool, str]:
     try:
         if enable_safe_mode:
@@ -340,6 +357,7 @@ class ExtKBTui:
     def run(self) -> None:
         fd = sys.stdin.fileno()
         old_term = termios.tcgetattr(fd)
+        dismiss_on_exit = False
         try:
             tty.setraw(fd)
             sys.stdout.write("\x1b[?25l\x1b[2J")
@@ -364,6 +382,7 @@ class ExtKBTui:
 
                 if self.mode == "main":
                     if kind in ("ESC", "CTRL+C") or (kind == "CHAR" and val in ("q", "Q")):
+                        dismiss_on_exit = True
                         break
                     elif kind == "UP":
                         self.selected = (self.selected - 1) % 4
@@ -449,6 +468,8 @@ class ExtKBTui:
             termios.tcsetattr(fd, termios.TCSADRAIN, old_term)
             sys.stdout.write(RST + "\x1b[?25h\x1b[2J\x1b[H")
             sys.stdout.flush()
+            if dismiss_on_exit and not self._safe_mode_active():
+                request_exit_dismiss(load_status(STATUS_PATH))
 
 
 def main() -> None:
