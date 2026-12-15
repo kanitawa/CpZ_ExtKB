@@ -1,7 +1,7 @@
 # ADR-0001: 外付けキーボード入力統合およびユーザー向け UI/UX 方針
 
 - **作成日**: 2026-12-15
-- **ステータス**: `Proposed`（実機追加調査待ち）
+- **ステータス**: `Accepted`（Bluetooth キーボード実機検証のみ別個体待ち・保留）
 - **参照資料**: [CardputerZero_外付けキーボード入力統合_技術資料.md](./CardputerZero_%E5%A4%96%E4%BB%98%E3%81%91%E3%82%AD%E3%83%BC%E3%83%9C%E3%83%BC%E3%83%89%E5%85%A5%E5%8A%9B%E7%B5%B1%E5%90%88_%E6%8A%80%E8%A1%93%E8%B3%87%E6%96%99.md)
 - **記述方針**: 一次情報で確認された「事実」と、設計上の「考察・推論」および「未確認事項」を明示的に区別して記載する。
 
@@ -65,11 +65,19 @@ Bluetooth 機器管理の所在と本プロジェクト側 UI の責務につい
 
 ---
 
-## 3. 現時点の決定事項
+## 3. 決定事項
 
-1. **UI/UX 設計および役割分担の最終決定は保留（`Proposed`）とする。**
-   - `System` アプリの Bluetooth 機能の実態が一次情報として未確認であるため、実機調査の結果をもって選択肢 A / B（または折衷案）を決定する。
-2. **本格的なブリッジ実装およびアプリ実装の前に、第 4 節の追加調査計画を実施する。**
+1. **役割分担（選択肢 A を暫定採用）**:
+   - Bluetooth 機器のスキャン・ペアリング管理は、当面 `APPLaunch` 標準の `System` アプリ（`LvSettingBluetoothPage3`：パスキー／PIN・`Trusted` 管理を実装済み）に委ねる。
+   - 本プロジェクトは **「入力統合ブリッジ（`systemd` 常駐サービス）」** および **「外付けキーボード管理・設定アプリ（`APPLaunch` 登録・内蔵キーボード操作完結）」** の開発に専念する。
+   - ※後日、別個体の Bluetooth キーボードにて `System` アプリで不足が確認された場合は、本 ADR を改訂して補完機能の追加を検討する。
+2. **入力統合ブリッジの設計方針**:
+   - **対象デバイス選別**: 内蔵キーボード（`tca8418c`）を明示的に取り込み（リマップせずそのまま転送）、外部キーボードは `ID_INPUT_KEYBOARD=1` を持つ `/dev/input/event*` を自動検出・ホットプラグ追従する（有線 USB・将来の Bluetooth キーボードに共通対応）。
+   - **記号キーコードのリマップ（JP / US 配列切替対応）**: `APPLaunch` が `/usr/share/keymaps/tca8418_keypad_m5stack_keymap.map`（32 記号定義）を適用するため、外部キーボードからの記号入力を同キーマップの対応キーコードへ変換する機能を実装し、JP（JIS 109）および US 配列の切り替えに対応する。
+   - **Wayland（`labwc`）分離と `EVIOCGRAB`**: 仮想デバイス `/dev/input/cpz-merged-kbd` に `ENV{ID_SEAT}="seat1"` を付与して `labwc`（`seat0`）での二重入力を防止する。あわせて、外部キーボード操作が裏側の `labwc` へ漏れないよう、外部キーボードに対する `EVIOCGRAB`（設定／管理アプリから有効・無効を切替可能）を実装する。
+3. **管理・設定アプリの機能範囲**:
+   - `APPLaunch` の `.desktop` 仕様（`Terminal=true` の軽量 TUI 等）に基づき、内蔵キーボードのみで操作完結できる管理アプリを提供する。
+   - 主な機能：接続中キーボード一覧表示、ブリッジ有効／無効切替、`EVIOCGRAB` 有効／無効切替、キー配列（JP / US）切替、キー入力テスト、安全な標準状態復帰。
 
 ---
 
@@ -95,18 +103,26 @@ Bluetooth 機器管理の所在と本プロジェクト側 UI の責務につい
    - キーリピート（`EV_KEY` value `2`）については、50ms 間隔で 2 回送出したテストでは `x` が 1 文字のみ出力された（`APPLaunch` 側で独自タイマー判定している可能性がある）。
    - 検証後、実機上のテスト用設定はすべて撤去し、原状回復を完了した。
 
-### フェーズ 2：物理キーボードを用いた実機調査（未実施・次フェーズ）
+### フェーズ 2：物理キーボードを用いた実機調査（有線 USB 完了・Bluetooth 保留）
 
-1. **有線 USB キーボードの実測補完**:
-   - 物理接続時の `udevadm info` 属性確認、および試作ブリッジ経由での `APPLaunch` / `CLI` 入力（文字・記号・修飾キー・抜去時の挙動）を確認する。
-2. **`System` アプリを用いた Bluetooth キーボード接続検証**:
-   - 実機の `System` → Bluetooth から Bluetooth キーボードのスキャン・ペアリング・再起動後自動接続がどこまで成立するかを確認する。
-3. **Bluetooth キーボードのデバイス属性・再接続挙動確認**:
-   - 生成される `/dev/input/eventX` の `udev` プロパティ（`ID_INPUT_KEYBOARD=1` の有無、`SUBSYSTEMS`、デバイス名）およびスリープ復帰・再接続時の挙動を確認する。
+1. **有線 USB キーボードの実測補完（完了）**:
+   - 実機へ市販の有線 USB キーボード（`04d9:2011 Holtek Semiconductor, Inc. Keyboard [Diatec Filco Majestouch 1]`・JP 配列）を接続して確認した。
+   - `/dev/input/event5`（キーボード本体）のみに `ID_INPUT_KEYBOARD=1` が付与され、`event6`（Consumer Control）・`event7`（System Control）は `ID_INPUT_KEY=1` のみであった。内蔵 `event3`（`tca8418c`）も `ID_INPUT_KEY=1` のみかつ `ID_SEAT=seat1`（`99-ignore-i2c-key.rules` による）であった。
+   - `labwc`（Wayland コンポジタ）が `/dev/input/event5` を自動で開くことを確認した。仮想デバイスへ `ID_SEAT=seat1` を付与することで `labwc` 側二重入力を防ぎ、外部キーボードへ `EVIOCGRAB` を行うことで `APPLaunch` 操作中の `labwc` 側への入力漏れを防止できる。
+   - JP 配列リマップ＋`EVIOCGRAB` 付きの試作ブリッジ（`/tmp/cpz_trial_bridge.py`）により、ランチャーおよび `System` アプリ内のカーソル・Enter・Esc 操作、英数字・`Shift` 大文字、`CLI` 上での `top`＋`Ctrl+C` 中断、JP 配列の記号入力、文字キーおよび `BackSpace` の長押しリピート、内蔵キーボード併用、ならびに USB 抜去・再接続（ホットプラグ復帰）のすべてが正常動作することを実測確認した。
+   - 要観察事項：`Delete` キーの長押しリピートについては挙動に違和感が見られたため、本実装時に必要に応じて挙動を確認する。
+2. **`System` アプリおよび `bluetoothctl` による Bluetooth キーボード接続検証（保留）**:
+   - 手元の Bluetooth キーボード（MAC: `20:20:01:3F:D8:03`、`Bluetooth Keyboard`、BR/EDR HID、Windows PC では正常ペアリング・入力可能）を用いて検証した。
+   - `System` アプリ経由・SSH の `bluetoothctl` 直接実行（`remove`・`power off/on`・`pageto 16000`・`scan bredr` を含む）のいずれにおいても、スキャン検出（`RSSI: -53`）直後の `pair` / `connect` が `org.bluez.Error.ConnectionAttemptFailed`（`btmon` 上は HCI `Create Connection` に対する `Status: Page Timeout (0x04)`）で失敗した。
+   - 同キーボードは過去に Raspberry Pi 3（同系統の Broadcom/Cypress Wi-Fi/BT 共用チップ）でも接続が不安定であった経緯があるため、当該個体と `CYW4343A2`（Murata Type-1YN）の相性または 2.4 GHz Wi-Fi 共存干渉の影響とみられる（推論）。
+   - Bluetooth キーボード実機の `udev` 属性確認および再接続挙動確認は、別個体が入手できた段階で追加検証を行うこととし、一旦保留とする。
+3. **実機環境の原状回復（完了）**:
+   - 検証用試作ブリッジおよび一時的な `udev` ルール・`APPLaunch.service` ドロップインを撤去し、実機が標準状態（`/dev/input/event3`）へ復帰したことを確認した。
 
-### フェーズ 3：調査結果の反映と設計確定
+### フェーズ 3：詳細設計および本実装（次フェーズ）
 
-- フェーズ 1・2 で得られた一次情報をもとに本 ADR および技術資料を更新し、以下を確定させる。
-  - Bluetooth 管理の担当範囲（選択肢 A / B の決定）
-  - 本プロジェクトで提供する UI の形式（`Terminal=true` TUI または GUI）と画面構成
-  - 入力統合ブリッジ本体の詳細設計（`EVIOCGRAB` 方針、キーマップ／配列対応、`systemd` 起動順序）
+- 第 3 節の決定事項に基づき、以下の詳細設計・実装へ進む。
+  - 入力統合ブリッジ本体（Python 標準ライブラリ構成、JP / US 配列リマップ、ホットプラグ監視、`EVIOCGRAB` 制御、設定ファイル管理）
+  - システム `systemd` サービス化・`udev` ルール・OS 再起動時の起動順序保証（`APPLaunch.service` ドロップイン連携）
+  - `APPLaunch` 登録用の管理・設定アプリ（`Terminal=true` による 45 桁 × 10 行最適化 TUI）
+  - インストーラ／アンインストーラ（安全な原状回復手順を含む）および実機 E2E 検証
