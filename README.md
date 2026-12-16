@@ -16,7 +16,7 @@ M5Stack CardputerZero（Raspberry Pi Compute Module Zero / Raspberry Pi OS）の
 ## 対応キーボード・動作前提
 
 - **有線 USB キーボード**: 実機にて動作確認済み（文字・修飾キー・JP 記号・テンキー／NumLock・ホットプラグ着脱・OS 再起動後の自動起動）。
-- **Bluetooth キーボード**: `System` → `Bluetooth` で接続した機器が Linux 上で `ID_INPUT_KEYBOARD=1` として露出されれば、同様に自動認識・入力できる設計となっているが、**Bluetooth キーボード実機での動作は未検証** である。
+- **Bluetooth キーボード**: BLE キーボード（Logicool `K250`）にて実機動作確認済み（自動アタッチ・入力・スリープ復帰・OS 再起動後の自動再接続）。ただし、CardputerZero の Linux カーネル側の既知問題により初回ペアリング時に `Settings` → `Bluetooth` から失敗する場合があるため、初回ペアリング手順は [Bluetooth キーボード接続時の既知問題と回避手順](./doc/Bluetooth%E3%82%AD%E3%83%BC%E3%83%9C%E3%83%BC%E3%83%89%E6%8E%A5%E7%B6%9A%E6%99%82%E3%81%AE%E6%97%A2%E7%9F%A5%E5%95%8F%E9%A1%8C%E3%81%A8%E5%9B%9E%E9%81%BF%E6%89%8B%E9%A0%86.md) を参照すること。
 - **`sudo`（`NOPASSWD`）に関する注意**: `ExtKB` 管理アプリからの設定即時反映、終了時の自動復帰処理、および Safe Mode 切替は、実行ユーザーがパスワードなし `sudo`（`NOPASSWD`）および `input` グループ権限を持つことを前提としている（M5Imager 等で構築した標準の初期ユーザー環境では既定で有効）。`NOPASSWD` を無効化している環境では、`ExtKB` アプリからの設定反映・Safe Mode 切替が機能しないため、必要に応じて `sudoers` を設定するか、コマンドラインから `/etc/cpz-extkb/config.json` の編集および `sudo systemctl reload cpz-extkb-bridge.service` を実行すること。
 
 ## インストール方法（`.deb` パッケージ）
@@ -68,6 +68,7 @@ bash scripts/build_deb.sh
 ## 関連文書
 
 - [技術資料](./doc/%E6%8A%80%E8%A1%93%E8%B3%87%E6%96%99.md)
+- [Bluetooth キーボード接続時の既知問題と回避手順](./doc/Bluetooth%E3%82%AD%E3%83%BC%E3%83%9C%E3%83%BC%E3%83%89%E6%8E%A5%E7%B6%9A%E6%99%82%E3%81%AE%E6%97%A2%E7%9F%A5%E5%95%8F%E9%A1%8C%E3%81%A8%E5%9B%9E%E9%81%BF%E6%89%8B%E9%A0%86.md)
 
 ## ライセンス
 
