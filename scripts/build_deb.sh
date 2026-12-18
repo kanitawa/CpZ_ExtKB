@@ -100,7 +100,9 @@ case "$1" in
 {
   "enabled": true,
   "layout": "jp",
-  "grab": true
+  "grab": true,
+  "custom_map_enabled": true,
+  "custom_map": {}
 }
 CFG
             chown root:input /etc/cpz-extkb/config.json

@@ -19,7 +19,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from .config import CONFIG_PATH, STATUS_PATH, load_config, write_status
+from .config import (
+    CONFIG_PATH,
+    LAST_KEY_PATH,
+    STATUS_PATH,
+    load_config,
+    write_last_key,
+    write_status,
+)
 from .keymaps import (
     EV_KEY,
     EV_LED,
@@ -29,6 +36,8 @@ from .keymaps import (
     LED_NUML,
     SYN_REPORT,
     ExternalKeyTranslator,
+    key_name,
+    parse_custom_map,
 )
 
 VIRTUAL_DEVICE_NAME = "cpz-merged-kbd"
@@ -120,7 +129,12 @@ class KeyboardBridge:
         self.reload_requested = False
         self.dismiss_times: List[float] = []
         self.cfg = load_config(CONFIG_PATH)
-        self.translator = ExternalKeyTranslator(layout=self.cfg["layout"])
+        self.translator = ExternalKeyTranslator(
+            layout=self.cfg["layout"],
+            custom_map=parse_custom_map(self.cfg["custom_map"]),
+            custom_map_enabled=self.cfg["custom_map_enabled"],
+        )
+        self.last_key_seq = 0
         self.out_fd: Optional[int] = None
         self.devices: Dict[int, AttachedDevice] = {}
         self.probed_paths: Dict[str, Tuple[str, bool, bool]] = {}
@@ -190,11 +204,17 @@ class KeyboardBridge:
         old_enabled = self.cfg["enabled"]
         self.cfg = load_config(CONFIG_PATH)
         self.translator.set_layout(self.cfg["layout"])
+        self.translator.set_custom_map(
+            parse_custom_map(self.cfg["custom_map"]),
+            enabled=self.cfg["custom_map_enabled"],
+        )
         LOG.info(
-            "Config reloaded: enabled=%s layout=%s grab=%s",
+            "Config reloaded: enabled=%s layout=%s grab=%s custom_map=%s(%d)",
             self.cfg["enabled"],
             self.cfg["layout"],
             self.cfg["grab"],
+            self.cfg["custom_map_enabled"],
+            len(self.translator.custom_map),
         )
         if old_enabled and not self.cfg["enabled"] and self.out_fd is not None:
             for etype, code, val in self.translator.release_all():
@@ -391,10 +411,28 @@ class KeyboardBridge:
                             if len(chunk) != EVENT_SIZE:
                                 continue
                             _, _, etype, code, val = struct.unpack(EVENT_FORMAT, chunk)
+                            self.translator.last_press = None
                             for out_t, out_c, out_v in self.translator.process(
                                 etype, code, val
                             ):
                                 emit_event(self.out_fd, out_t, out_c, out_v)
+                            if self.translator.last_press is not None:
+                                raw_c, out_c, src_tag = self.translator.last_press
+                                self.translator.last_press = None
+                                self.last_key_seq += 1
+                                write_last_key(
+                                    {
+                                        "seq": self.last_key_seq,
+                                        "code": raw_c,
+                                        "name": key_name(raw_c),
+                                        "mapped": out_c,
+                                        "mapped_name": None if out_c is None else key_name(out_c),
+                                        "source": src_tag,
+                                        "device": dev.name,
+                                        "ts": time.time(),
+                                    },
+                                    LAST_KEY_PATH,
+                                )
                             if self.translator.numlock_changed:
                                 self.translator.numlock_changed = False
                                 self._sync_all_numlock_leds()
@@ -421,6 +459,10 @@ class KeyboardBridge:
                 self.out_fd = None
             try:
                 STATUS_PATH.unlink(missing_ok=True)
+            except OSError:
+                pass
+            try:
+                LAST_KEY_PATH.unlink(missing_ok=True)
             except OSError:
                 pass
             LOG.info("Bridge exited cleanly")

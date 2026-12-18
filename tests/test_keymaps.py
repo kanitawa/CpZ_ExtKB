@@ -129,19 +129,121 @@ class TestExternalKeyTranslator(unittest.TestCase):
         self.assertEqual(tr.process(EV_KEY, 76, 1), [])
         self.assertEqual(tr.process(EV_KEY, 76, 0), [])
 
+    def test_custom_map_homepage_to_esc_and_preserves_shift(self) -> None:
+        tr = ExternalKeyTranslator("jp", custom_map={172: 1}, custom_map_enabled=True)
+        # Single press/repeat/release
+        self.assertEqual(tr.process(EV_KEY, 172, 1), [(EV_KEY, 1, 1)])
+        self.assertEqual(tr.last_press, (172, 1, "custom"))
+        self.assertEqual(tr.process(EV_KEY, 172, 2), [(EV_KEY, 1, 2)])
+        self.assertEqual(tr.process(EV_KEY, 172, 0), [(EV_KEY, 1, 0)])
+        # With Shift held: Shift should NOT be suppressed for custom single-key map
+        self.assertEqual(tr.process(EV_KEY, KEY_LEFTSHIFT, 1), [(EV_KEY, KEY_LEFTSHIFT, 1)])
+        self.assertEqual(tr.process(EV_KEY, 172, 1), [(EV_KEY, 1, 1)])
+        self.assertEqual(tr.process(EV_KEY, 172, 0), [(EV_KEY, 1, 0)])
+        self.assertEqual(tr.process(EV_KEY, KEY_LEFTSHIFT, 0), [(EV_KEY, KEY_LEFTSHIFT, 0)])
+
+    def test_custom_map_suppress_power_key(self) -> None:
+        tr = ExternalKeyTranslator("jp", custom_map={116: None}, custom_map_enabled=True)
+        self.assertEqual(tr.process(EV_KEY, 116, 1), [])
+        self.assertEqual(tr.last_press, (116, None, "custom"))
+        self.assertEqual(tr.process(EV_KEY, 116, 2), [])
+        self.assertEqual(tr.process(EV_KEY, 116, 0), [])
+
+    def test_custom_map_overrides_layout_numpad_and_numlock(self) -> None:
+        tr = ExternalKeyTranslator(
+            "jp",
+            custom_map={39: 1, 71: 102, 69: 1},
+            custom_map_enabled=True,
+        )
+        # Layout ';' (39) overridden to ESC (1)
+        self.assertEqual(tr.process(EV_KEY, 39, 1), [(EV_KEY, 1, 1)])
+        self.assertEqual(tr.process(EV_KEY, 39, 0), [(EV_KEY, 1, 0)])
+        # Numpad KP7 (71) overridden to HOME (102)
+        self.assertEqual(tr.process(EV_KEY, 71, 1), [(EV_KEY, 102, 1)])
+        self.assertEqual(tr.process(EV_KEY, 71, 0), [(EV_KEY, 102, 0)])
+        # NumLock (69) overridden to ESC (1) instead of toggling numlock
+        self.assertEqual(tr.process(EV_KEY, 69, 1), [(EV_KEY, 1, 1)])
+        self.assertTrue(tr.numlock_on)
+        self.assertEqual(tr.process(EV_KEY, 69, 0), [(EV_KEY, 1, 0)])
+
+    def test_custom_map_disabled_falls_back_to_default(self) -> None:
+        tr = ExternalKeyTranslator("jp", custom_map={172: 1, 39: 1}, custom_map_enabled=False)
+        self.assertEqual(tr.process(EV_KEY, 172, 1), [(EV_KEY, 172, 1)])
+        self.assertEqual(tr.process(EV_KEY, 172, 0), [(EV_KEY, 172, 0)])
+        self.assertEqual(tr.process(EV_KEY, 39, 1), [(EV_KEY, keymaps.TCA_SEMICOLON, 1)])
+        self.assertEqual(tr.process(EV_KEY, 39, 0), [(EV_KEY, keymaps.TCA_SEMICOLON, 0)])
+
+    def test_custom_map_capslock_to_ctrl_bypasses_symbol_remap(self) -> None:
+        tr = ExternalKeyTranslator("jp", custom_map={58: KEY_LEFTCTRL}, custom_map_enabled=True)
+        self.assertEqual(tr.process(EV_KEY, 58, 1), [(EV_KEY, KEY_LEFTCTRL, 1)])
+        # '[' (code 27) with remapped Ctrl held should pass raw 27
+        self.assertEqual(tr.process(EV_KEY, 27, 1), [(EV_KEY, 27, 1)])
+        self.assertEqual(tr.process(EV_KEY, 27, 0), [(EV_KEY, 27, 0)])
+        self.assertEqual(tr.process(EV_KEY, 58, 0), [(EV_KEY, KEY_LEFTCTRL, 0)])
+
+    def test_key_name_and_parse_custom_map(self) -> None:
+        self.assertEqual(keymaps.resolve_keycode("KEY_HOMEPAGE"), 172)
+        self.assertEqual(keymaps.resolve_keycode("esc"), 1)
+        self.assertEqual(keymaps.resolve_keycode("172"), 172)
+        self.assertIsNone(keymaps.resolve_keycode(0))
+        self.assertIsNone(keymaps.resolve_keycode(True))
+        self.assertIsNone(keymaps.resolve_keycode(999))
+        parsed = keymaps.parse_custom_map(
+            {
+                "KEY_HOMEPAGE": "KEY_ESC",
+                "116": None,
+                "217": "DISABLE",
+                "bad": 1,
+                "30": 300,  # target > 248 is ignored
+            }
+        )
+        self.assertEqual(parsed, {172: 1, 116: None, 217: None})
+
 
 class TestConfig(unittest.TestCase):
     def test_normalize_and_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "config.json"
-            saved = config.save_config({"enabled": False, "layout": "US", "grab": True}, p)
-            self.assertEqual(saved, {"enabled": False, "layout": "us", "grab": True})
+            saved = config.save_config(
+                {
+                    "enabled": False,
+                    "layout": "US",
+                    "grab": True,
+                    "custom_map_enabled": True,
+                    "custom_map": {"172": 1, "KEY_POWER": None},
+                },
+                p,
+            )
+            self.assertEqual(
+                saved,
+                {
+                    "enabled": False,
+                    "layout": "us",
+                    "grab": True,
+                    "custom_map_enabled": True,
+                    "custom_map": {
+                        "KEY_POWER": None,
+                        "KEY_HOMEPAGE": "KEY_ESC",
+                    },
+                },
+            )
             loaded = config.load_config(p)
             self.assertEqual(loaded, saved)
 
-    def test_invalid_layout_falls_back_to_default(self) -> None:
-        norm = config.normalize_config({"layout": "fr", "enabled": "yes"})
+    def test_legacy_config_without_custom_map_keys(self) -> None:
+        norm = config.normalize_config({"enabled": True, "layout": "jp", "grab": True})
         self.assertEqual(norm, config.DEFAULT_CONFIG)
+
+    def test_invalid_layout_falls_back_to_default(self) -> None:
+        norm = config.normalize_config({"layout": "fr", "enabled": "yes", "custom_map": "bad"})
+        self.assertEqual(norm, config.DEFAULT_CONFIG)
+
+    def test_last_key_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "last_key.json"
+            payload = {"seq": 3, "code": 172, "name": "KEY_HOMEPAGE", "mapped": 1}
+            config.write_last_key(payload, p)
+            self.assertEqual(config.load_last_key(p), payload)
 
 
 if __name__ == "__main__":
