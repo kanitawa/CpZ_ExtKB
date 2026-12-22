@@ -1,1 +1,2 @@
+KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", GROUP="input", MODE="0660"
 ACTION!="remove", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="cpz-merged-kbd", SYMLINK+="input/cpz-merged-kbd", ENV{ID_SEAT}="seat1", GROUP="input", MODE="0660"

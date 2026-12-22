@@ -5,6 +5,9 @@ Before=graphical.target display-manager.service
 
 [Service]
 Type=simple
+User=1000
+Group=1000
+SupplementaryGroups=input
 Environment=PYTHONPATH=/usr/lib/cpz-extkb
 ExecStart=/usr/bin/python3 -m cpz_extkb.bridge
 ExecReload=/bin/kill -HUP $MAINPID
@@ -12,6 +15,9 @@ Restart=always
 RestartSec=1
 RuntimeDirectory=cpz-extkb
 RuntimeDirectoryMode=0755
+NoNewPrivileges=yes
+ProtectSystem=full
+PrivateTmp=yes
 
 [Install]
 WantedBy=multi-user.target

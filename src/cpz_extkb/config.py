@@ -14,7 +14,7 @@ STATUS_PATH = Path(os.environ.get("CPZ_EXTKB_STATUS", "/run/cpz-extkb/status.jso
 LAST_KEY_PATH = Path(os.environ.get("CPZ_EXTKB_LAST_KEY", "/run/cpz-extkb/last_key.json"))
 
 DEFAULT_CONFIG: Dict[str, Any] = {
-    "enabled": True,
+    "enabled": False,
     "layout": "jp",
     "grab": True,
     "custom_map_enabled": True,

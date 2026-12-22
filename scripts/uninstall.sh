@@ -11,7 +11,7 @@ systemctl --user restart APPLaunch.service || true
 
 echo "[cpz-extkb] Removing APPLaunch desktop entry and icon..."
 sudo rm -f /usr/share/APPLaunch/applications/cpz-extkb.desktop
-sudo rm -f /usr/share/APPLaunch/share/images/extkb_100.png
+sudo rm -f /usr/share/APPLaunch/share/images/cpz-extkb_100.png /usr/share/APPLaunch/share/images/extkb_100.png
 
 echo "[cpz-extkb] Stopping and removing systemd service..."
 sudo systemctl disable --now cpz-extkb-bridge.service 2>/dev/null || true

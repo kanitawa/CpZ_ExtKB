@@ -5,7 +5,7 @@ M5Stack CardputerZero（Raspberry Pi Compute Module Zero / Raspberry Pi OS）の
 ## 主な機能
 
 - **入力統合ブリッジ（`cpz-extkb-bridge.service`）**:
-  - 本体内蔵キーボード（`tca8418c`、無変換スルー）と外部キーボード（`udev` の `ID_INPUT_KEYBOARD=1` を持つ入力機器、ホットプラグ自動追従）を仮想キーボード `/dev/input/cpz-merged-kbd` へ合流する。
+  - 非 root ユーザー（`User=1000`、`Group=1000`、`SupplementaryGroups=input`）として稼働し、本体内蔵キーボード（`tca8418c`、無変換スルー）と外部キーボード（`udev` の `ID_INPUT_KEYBOARD=1` を持つ入力機器、ホットプラグ自動追従）を仮想キーボード `/dev/input/cpz-merged-kbd` へ合流する。
   - `APPLaunch` が適用する `/usr/share/keymaps/tca8418_keypad_m5stack_keymap.map` に合わせて、外部キーボードの記号キーコード（32 記号）およびテンキー・`NumLock`（物理 NumLock LED 同期を含む）を自動変換する。
   - **JP（JIS 109）配列／US（ANSI 104）配列** の切り替えおよび **カスタムマッピング（既定マッピングへの最優先上書き・キー抑止）** に対応する（初期設定は JP）。
   - 仮想デバイスに `ENV{ID_SEAT}="seat1"` を付与し、外部キーボードに対する `EVIOCGRAB` を制御することで、Wayland（`labwc`）側との二重入力および入力漏れを防ぐ。
@@ -17,17 +17,19 @@ M5Stack CardputerZero（Raspberry Pi Compute Module Zero / Raspberry Pi OS）の
 
 - **有線 USB キーボード**: 実機にて動作確認済み（文字・修飾キー・JP 記号・テンキー／NumLock・ホットプラグ着脱・OS 再起動後の自動起動）。
 - **Bluetooth キーボード**: BLE キーボード（Logicool `K250`）にて実機動作確認済み（自動アタッチ・入力・スリープ復帰・OS 再起動後の自動再接続）。ただし、CardputerZero の Linux カーネル側の既知問題により初回ペアリング時に `Settings` → `Bluetooth` から失敗する場合があるため、初回ペアリング手順は [Bluetooth キーボード接続時の既知問題と回避手順](./doc/Bluetooth%E3%82%AD%E3%83%BC%E3%83%9C%E3%83%BC%E3%83%89%E6%8E%A5%E7%B6%9A%E6%99%82%E3%81%AE%E6%97%A2%E7%9F%A5%E5%95%8F%E9%A1%8C%E3%81%A8%E5%9B%9E%E9%81%BF%E6%89%8B%E9%A0%86.md) を参照すること。
-- **`sudo`（`NOPASSWD`）に関する注意**: `ExtKB` 管理アプリからの設定即時反映、終了時の自動復帰処理、および Safe Mode 切替は、実行ユーザーがパスワードなし `sudo`（`NOPASSWD`）および `input` グループ権限を持つことを前提としている（M5Imager 等で構築した標準の初期ユーザー環境では既定で有効）。`NOPASSWD` を無効化している環境では、`ExtKB` アプリからの設定反映・Safe Mode 切替が機能しないため、必要に応じて `sudoers` を設定するか、コマンドラインから `/etc/cpz-extkb/config.json` の編集および `sudo systemctl reload cpz-extkb-bridge.service` を実行すること。
+- **権限と動作前提**: `cpz-extkb-bridge.service` は非 root（UID 1000、`input` グループ所属）で動作し、`ExtKB` 管理アプリからの設定反映・終了時復帰・ユーザー単位ドロップイン（`~/.config/systemd/user/APPLaunch.service.d/99-cpz-extkb.conf`）の有効化および Safe Mode 切替は、標準の初期ユーザー環境（UID 1000、`input` グループ所属）では `sudo` 不要で完結する。UID 1000 以外の別ユーザーから操作する場合のみ、`sudo`（`NOPASSWD`）へのフォールバックを使用する。
 
 ## インストール方法（`.deb` パッケージ）
 
-GitHub Releases 等から取得した `cpz-extkb_<version>_all.deb` を CardputerZero 上でインストールする。
+CardputerZero 公式 AppStore または GitHub Releases 等から取得した `cpz-extkb_<version>_all.deb` を CardputerZero 上でインストールする。
 
 ```bash
-sudo apt install ./cpz-extkb_0.2.0_all.deb
+sudo apt install ./cpz-extkb_0.3.0_all.deb
 ```
 
-導入と同時に `cpz-extkb-bridge.service` の有効化・起動、および `APPLaunch.service` の設定反映と再起動が自動で行われる。
+導入直後は `APPLaunch.service` の設定を変更せず、既定値は `OFF (Pass HDMI)` である。初回利用時に `APPLaunch` ホーム画面から **`ExtKB`** を起動し、`Ext KB Mode` を **`APPLaunch (Excl)`** へ切り替えることでユーザー単位ドロップインが配置され、外付けキーボード統合が有効化される。
+
+> **旧版（`0.2.0` 以前）からの移行時の注意**：旧版は `/etc/systemd/user/APPLaunch.service.d/99-cpz-extkb.conf` を配置していたため、`0.3.0` 以降へ移行する際は事前に `sudo apt remove cpz-extkb` で旧版ドロップインを撤去してから新パッケージを導入すること。
 
 ### アンインストール（標準状態への復帰）
 
@@ -41,15 +43,15 @@ sudo apt remove cpz-extkb
 sudo apt purge cpz-extkb
 ```
 
-アンインストール時に `APPLaunch.service` のドロップインは自動撤去され、本体内蔵キーボード直結の標準状態へ復帰する。
+アンインストール時は `dpkg` が `/usr/share/cpz-extkb/applaunch.env` を削除したうえで `APPLaunch.service` が再起動されるため、ユーザー単位ドロップインが残っていても `EnvironmentFile=-` が自動スキップされ、本体内蔵キーボード直結の標準状態へ安全に復帰する。
 
 ## `ExtKB` アプリの使い方
 
-`APPLaunch` ホーム画面の **`ExtKB`** アイコンから起動する（`Up`/`Down` で選択、`Enter` で実行、`Esc` で終了）。
+`APPLaunch` ホーム画面の **`ExtKB`** アイコンから起動する（`F`/`X` または `Up`/`Down` で選択、確認画面は `F`/`X`/`Z`/`C` でも切替可、`Enter` で実行、`Esc` で終了）。
 
 1. **Ext KB Mode**:
-   - `APPLaunch (Excl)`: 外付けキーボード入力を `APPLaunch` / `CLI` へ専有統合する（既定）。
-   - `OFF (Pass HDMI)`: 外付けキーボードの統合と `EVIOCGRAB` を一時解除し、HDMI 外部出力側のデスクトップ（`labwc`）へ入力を返す。
+   - `OFF (Pass HDMI)`: 外付けキーボードの統合と `EVIOCGRAB` を解除し、HDMI 外部出力側のデスクトップ（`labwc`）へ入力を返す（インストール直後の既定）。
+   - `APPLaunch (Excl)`: 外付けキーボード入力を `APPLaunch` / `CLI` へ専有統合する。初回切替時は確認プロンプトのうえでユーザー単位ドロップイン（`~/.config/systemd/user/APPLaunch.service.d/99-cpz-extkb.conf`）を作成し、`APPLaunch` を再起動して有効化する。2 回目以降の切替はランチャー再起動なしで即時反映される。
 2. **Key Layout**: `JP (JIS 109)` と `US (ANSI 104)` を即時切り替える。
 3. **Custom Map**: 外付けキーボード専用のカスタムキーマッピング（既定のテンキー・配列変換より優先）を管理する。
    - 一覧画面からルールの追加・編集（`Enter`）、削除（`d`）、カスタムマッピング全体の有効／無効切替（`t`）を行える。
@@ -64,7 +66,7 @@ CardputerZero 実機（または Debian 系環境）上で `.deb` パッケー�
 
 ```bash
 bash scripts/build_deb.sh
-# -> dist/cpz-extkb_0.2.0_all.deb が生成される
+# -> dist/cpz-extkb_0.3.0_all.deb が生成される
 ```
 
 ソースから直接導入・削除する場合は `scripts/install.sh` / `scripts/uninstall.sh` も利用できる。

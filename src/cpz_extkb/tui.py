@@ -7,9 +7,12 @@ so that it remains clearly legible on the 320x170 LCD.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import select
+import signal
+import struct
 import subprocess
 import sys
 import termios
@@ -29,8 +32,13 @@ from .config import (
     save_config,
 )
 from .keymaps import (
+    EV_KEY,
+    EV_SYN,
+    KEY_LEFTSHIFT,
+    KEY_RIGHTSHIFT,
     MAX_SOURCE_KEYCODE,
     MAX_TARGET_KEYCODE,
+    SYN_REPORT,
     canonical_key_spec,
     key_name,
     parse_custom_map,
@@ -61,6 +69,11 @@ SYS_DROPIN_DIR = Path("/etc/systemd/user/APPLaunch.service.d")
 SYS_DROPIN_FILE = SYS_DROPIN_DIR / "99-cpz-extkb.conf"
 DROPIN_TEMPLATE = Path("/usr/share/cpz-extkb/99-cpz-extkb.conf")
 SERVICE_NAME = "cpz-extkb-bridge.service"
+INTERNAL_DEVICE_NAME = "tca8418c"
+EVENT_FORMAT = "llHHi"
+KEY_MAX = 0x2FF
+EVIOCGKEY_LEN = (KEY_MAX // 8) + 1
+EVIOCGKEY = 0x80004518 | (EVIOCGKEY_LEN << 16)
 
 # ANSI styles (raspi-config inspired)
 RST = "\x1b[0m"
@@ -128,6 +141,16 @@ def persist_and_reload(cfg: Dict[str, Any]) -> Tuple[bool, str]:
     except OSError as exc:
         return False, f"Save err: {exc.strerror or 'io'}"
 
+    # Prefer direct SIGHUP to the non-root bridge process (no sudo required)
+    status = load_status(STATUS_PATH)
+    pid = status.get("pid")
+    if isinstance(pid, int) and pid > 0:
+        try:
+            os.kill(pid, signal.SIGHUP)
+            return True, "Saved & Applied"
+        except (PermissionError, ProcessLookupError, OSError):
+            pass
+
     res = subprocess.run(
         ["sudo", "-n", "systemctl", "reload-or-restart", SERVICE_NAME],
         capture_output=True,
@@ -139,29 +162,147 @@ def persist_and_reload(cfg: Dict[str, Any]) -> Tuple[bool, str]:
     return True, "Saved & Applied"
 
 
-def request_exit_dismiss(status: Dict[str, Any]) -> None:
-    """Signal the bridge (SIGUSR1) to emit a harmless Shift tap after TUI exits."""
-    pid = status.get("pid")
-    if not isinstance(pid, int) or pid <= 0:
-        return
+def resolve_internal_kbd_device() -> Optional[str]:
+    """Locate the writable built-in tca8418c evdev node for direct dismiss."""
+    for name_file in sorted(Path("/sys/class/input").glob("event*/device/name")):
+        try:
+            dname = name_file.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            continue
+        if dname == INTERNAL_DEVICE_NAME:
+            dev_path = f"/dev/input/{name_file.parent.parent.name}"
+            if os.access(dev_path, os.W_OK):
+                return dev_path
+    return None
+
+
+def _is_key_pressed(fd: int, code: int) -> bool:
+    buf = bytearray(EVIOCGKEY_LEN)
     try:
-        subprocess.run(
-            ["sudo", "-n", "kill", "-USR1", str(pid)],
+        fcntl.ioctl(fd, EVIOCGKEY, buf, True)
+    except OSError:
+        return False
+    idx = code // 8
+    return idx < len(buf) and bool(buf[idx] & (1 << (code % 8)))
+
+
+def _emit_evdev_shift_tap(fd: int) -> bool:
+    tap_code = KEY_LEFTSHIFT
+    if _is_key_pressed(fd, KEY_LEFTSHIFT):
+        tap_code = KEY_RIGHTSHIFT
+        if _is_key_pressed(fd, KEY_RIGHTSHIFT):
+            return True
+    try:
+        os.write(fd, struct.pack(EVENT_FORMAT, 0, 0, EV_KEY, tap_code, 1))
+        os.write(fd, struct.pack(EVENT_FORMAT, 0, 0, EV_SYN, SYN_REPORT, 0))
+        time.sleep(0.03)
+        os.write(fd, struct.pack(EVENT_FORMAT, 0, 0, EV_KEY, tap_code, 0))
+        os.write(fd, struct.pack(EVENT_FORMAT, 0, 0, EV_SYN, SYN_REPORT, 0))
+        return True
+    except OSError:
+        return False
+
+
+def run_dismiss_worker(dev_path: str) -> int:
+    """Emit two harmless Shift taps directly to an input node after TUI exits."""
+    time.sleep(0.25)
+    try:
+        fd = os.open(dev_path, os.O_RDWR | os.O_NONBLOCK)
+    except OSError:
+        return 1
+    try:
+        ok1 = _emit_evdev_shift_tap(fd)
+        time.sleep(0.17)
+        ok2 = _emit_evdev_shift_tap(fd)
+        return 0 if (ok1 and ok2) else 1
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def schedule_direct_exit_dismiss(dev_path: str) -> None:
+    """Run --dismiss in an isolated transient user unit so it survives terminal close."""
+    env = dict(os.environ)
+    xdg = env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={xdg}/bus")
+    cmd = [
+        "systemd-run",
+        "--user",
+        "--quiet",
+        "--no-block",
+        "--collect",
+        "--description=Dismiss APPLaunch terminal prompt (ExtKB)",
+        "/usr/bin/cpz-extkb-tui",
+        "--dismiss",
+        dev_path,
+    ]
+    try:
+        res = subprocess.run(
+            cmd,
+            env=env,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            timeout=1.0,
+            timeout=1.5,
             check=False,
         )
+        if res.returncode == 0:
+            return
     except (OSError, subprocess.SubprocessError):
         pass
+    try:
+        subprocess.Popen(
+            ["/usr/bin/cpz-extkb-tui", "--dismiss", dev_path],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        pass
+
+
+def request_exit_dismiss(status: Dict[str, Any]) -> None:
+    """Emit a harmless Shift tap to whichever input device APPLaunch currently reads."""
+    applaunch_dev = os.environ.get("APPLAUNCH_LINUX_KEYBOARD_DEVICE") or os.environ.get(
+        "LV_LINUX_KEYBOARD_DEVICE", ""
+    )
+    using_merged = applaunch_dev == "/dev/input/cpz-merged-kbd"
+    pid = status.get("pid")
+    if using_merged and isinstance(pid, int) and pid > 0:
+        try:
+            os.kill(pid, signal.SIGUSR1)
+            return
+        except (PermissionError, ProcessLookupError, OSError):
+            pass
+        try:
+            res = subprocess.run(
+                ["sudo", "-n", "kill", "-USR1", str(pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=1.0,
+                check=False,
+            )
+            if res.returncode == 0:
+                return
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    direct_dev = (
+        applaunch_dev
+        if (applaunch_dev and os.access(applaunch_dev, os.W_OK))
+        else resolve_internal_kbd_device()
+    )
+    if direct_dev:
+        schedule_direct_exit_dismiss(direct_dev)
 
 
 def toggle_safe_mode(enable_safe_mode: bool) -> Tuple[bool, str]:
     default_dropin = (
         "[Service]\n"
-        "ExecStartPre=-/usr/libexec/cpz-extkb-wait-device.sh\n"
-        "Environment=APPLAUNCH_LINUX_KEYBOARD_DEVICE=/dev/input/cpz-merged-kbd\n"
-        "Environment=LV_LINUX_KEYBOARD_DEVICE=/dev/input/cpz-merged-kbd\n"
+        "ExecStartPre=-/usr/lib/cpz-extkb/cpz-extkb-wait-device.sh\n"
+        "EnvironmentFile=-/usr/share/cpz-extkb/applaunch.env\n"
     )
     try:
         if enable_safe_mode:
@@ -181,25 +322,8 @@ def toggle_safe_mode(enable_safe_mode: bool) -> Tuple[bool, str]:
                 if DROPIN_TEMPLATE.exists()
                 else default_dropin
             )
-            res = subprocess.run(
-                ["sudo", "-n", "install", "-d", "-m", "0755", str(SYS_DROPIN_DIR)],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if res.returncode == 0:
-                res2 = subprocess.run(
-                    ["sudo", "-n", "tee", str(SYS_DROPIN_FILE)],
-                    input=content,
-                    text=True,
-                    capture_output=True,
-                    check=False,
-                )
-                if res2.returncode != 0:
-                    return False, "Drop-in restore failed"
-            else:
-                USER_DROPIN_DIR.mkdir(parents=True, exist_ok=True)
-                USER_DROPIN_FILE.write_text(content, encoding="utf-8")
+            USER_DROPIN_DIR.mkdir(parents=True, exist_ok=True)
+            USER_DROPIN_FILE.write_text(content, encoding="utf-8")
     except OSError as exc:
         return False, f"Drop-in err: {exc.strerror or 'io'}"
 
@@ -298,8 +422,9 @@ class ExtKBTui:
         self.selected = 0
         self.message = "Ready"
         self.message_ok = True
-        self.mode = "main"  # main | test | safe | cmap_list | cmap_capture | cmap_target
+        self.mode = "main"  # main | test | safe | enable_confirm | cmap_list | cmap_capture | cmap_target
         self.safe_choice = 0  # 0=Cancel, 1=Confirm
+        self.enable_choice = 0  # 0=Cancel, 1=Enable & Restart
         self.test_text = ""
         self.last_key_desc = "(none)"
         self.last_esc_time = 0.0
@@ -393,7 +518,7 @@ class ExtKBTui:
 
         st_style = PANEL_OK if self.message_ok else PANEL_WARN
         st_line = st_style + fit(f"Status: {self.message}")
-        footer = FOOT_STYLE + fit("[Up/Dn]Move [Enter]Act [r]Ref [Esc]Exit")
+        footer = FOOT_STYLE + fit("[F/X,Up/Dn]Move [Enter]Act [r]Ref [Esc]Exit")
 
         write_screen([header, summary, sep, *menu_lines, st_line, footer])
 
@@ -593,8 +718,25 @@ class ExtKBTui:
                 lines.append(PANEL_STYLE + fit(""))
 
         hint = PANEL_DIM + fit(f"Select {self.cmap_target_selected + 1}/{total}  ([m] Manual code)")
-        footer = FOOT_STYLE + fit("[Up/Dn]Move [Enter]Save [m]Code [Esc]Back")
+        footer = FOOT_STYLE + fit("[F/X]Move [Enter]Save [m]Code [Esc]Back")
         write_screen([header, src_line, sep, *lines, hint, footer])
+
+    def _render_enable_confirm(self) -> None:
+        header = BAR_STYLE + fit("ExtKB - Enable for APPLaunch")
+        msg1 = PANEL_STYLE + fit("Create per-user APPLaunch drop-in,")
+        msg2 = PANEL_STYLE + fit("enable ExtKB, and restart launcher?")
+        sep = PANEL_DIM + ("-" * WIDTH)
+        blank = PANEL_STYLE + fit("")
+        c0 = (SEL_STYLE if self.enable_choice == 0 else PANEL_STYLE) + fit(
+            ("> [ Cancel ]" if self.enable_choice == 0 else "  [ Cancel ]")
+        )
+        c1 = (SEL_STYLE if self.enable_choice == 1 else PANEL_STYLE) + fit(
+            ("> [ Enable & Restart ]" if self.enable_choice == 1 else "  [ Enable & Restart ]")
+        )
+        note = PANEL_DIM + fit("Safe Mode restores built-in anytime.")
+        footer = FOOT_STYLE + fit("[F/X/Z/C]Sel [Enter]OK [Esc]Cancel")
+
+        write_screen([header, sep, msg1, msg2, blank, c0, c1, blank, note, footer])
 
     def _render_safe(self) -> None:
         safe = self._safe_mode_active()
@@ -618,7 +760,7 @@ class ExtKBTui:
             (f"> [ {act_lbl} ]" if self.safe_choice == 1 else f"  [ {act_lbl} ]")
         )
         note = PANEL_DIM + fit("You can change back from this app.")
-        footer = FOOT_STYLE + fit("[Up/Dn]Select [Enter]OK [Esc]Cancel")
+        footer = FOOT_STYLE + fit("[F/X/Z/C]Sel [Enter]OK [Esc]Cancel")
 
         write_screen([header, sep, msg1, msg2, blank, c0, c1, blank, note, footer])
 
@@ -658,6 +800,8 @@ class ExtKBTui:
                     self._render_cmap_capture()
                 elif self.mode == "cmap_target":
                     self._render_cmap_target()
+                elif self.mode == "enable_confirm":
+                    self._render_enable_confirm()
                 else:
                     self._render_safe()
 
@@ -670,9 +814,9 @@ class ExtKBTui:
                     if kind in ("ESC", "CTRL+C") or (kind == "CHAR" and val in ("q", "Q")):
                         dismiss_on_exit = True
                         break
-                    elif kind == "UP":
+                    elif kind == "UP" or (kind == "CHAR" and val in ("f", "F")):
                         self.selected = (self.selected - 1) % 5
-                    elif kind == "DOWN":
+                    elif kind == "DOWN" or (kind == "CHAR" and val in ("x", "X")):
                         self.selected = (self.selected + 1) % 5
                     elif kind == "CHAR" and val in ("r", "R"):
                         self.refresh_state()
@@ -682,13 +826,17 @@ class ExtKBTui:
                         self.selected = int(val) - 1
                     elif kind == "ENTER":
                         if self.selected == 0:
-                            self.cfg["enabled"] = not self.cfg["enabled"]
-                            self.cfg["grab"] = True
-                            ok, msg = persist_and_reload(self.cfg)
-                            self.message_ok = ok
-                            self.message = msg
-                            time.sleep(0.15)
-                            self.status = load_status(STATUS_PATH)
+                            if not self.cfg["enabled"] and self._safe_mode_active():
+                                self.enable_choice = 0
+                                self.mode = "enable_confirm"
+                            else:
+                                self.cfg["enabled"] = not self.cfg["enabled"]
+                                self.cfg["grab"] = True
+                                ok, msg = persist_and_reload(self.cfg)
+                                self.message_ok = ok
+                                self.message = msg
+                                time.sleep(0.15)
+                                self.status = load_status(STATUS_PATH)
                         elif self.selected == 1:
                             self.cfg["layout"] = "us" if self.cfg["layout"] == "jp" else "jp"
                             ok, msg = persist_and_reload(self.cfg)
@@ -736,9 +884,9 @@ class ExtKBTui:
                         self.mode = "main"
                         self.message = "Ready"
                         self.message_ok = True
-                    elif kind == "UP":
+                    elif kind == "UP" or (kind == "CHAR" and val in ("f", "F")):
                         self.cmap_selected = (self.cmap_selected - 1) % total_items
-                    elif kind == "DOWN":
+                    elif kind == "DOWN" or (kind == "CHAR" and val in ("x", "X")):
                         self.cmap_selected = (self.cmap_selected + 1) % total_items
                     elif kind == "CHAR" and val in ("t", "T"):
                         self.cfg["custom_map_enabled"] = not bool(
@@ -844,9 +992,9 @@ class ExtKBTui:
                         self.mode = "cmap_list"
                         self.cmap_msg = "Cancelled"
                         self.cmap_msg_ok = True
-                    elif kind == "UP":
+                    elif kind == "UP" or (kind == "CHAR" and val in ("f", "F")):
                         self.cmap_target_selected = (self.cmap_target_selected - 1) % len(TARGET_PRESETS)
-                    elif kind == "DOWN":
+                    elif kind == "DOWN" or (kind == "CHAR" and val in ("x", "X")):
                         self.cmap_target_selected = (self.cmap_target_selected + 1) % len(TARGET_PRESETS)
                     elif kind == "CHAR" and val in ("m", "M"):
                         self.cmap_target_manual = True
@@ -882,12 +1030,46 @@ class ExtKBTui:
                         self.last_esc_time = 0.0
                         self.last_key_desc = f"[{kind}] ({val})"
 
+                elif self.mode == "enable_confirm":
+                    if kind in ("ESC", "CTRL+C"):
+                        self.mode = "main"
+                        self.message = "Cancelled"
+                        self.message_ok = True
+                    elif kind in ("UP", "DOWN", "LEFT", "RIGHT") or (
+                        kind == "CHAR" and val in ("f", "F", "x", "X", "z", "Z", "c", "C")
+                    ):
+                        self.enable_choice = 1 - self.enable_choice
+                    elif kind == "ENTER":
+                        if self.enable_choice == 0:
+                            self.mode = "main"
+                            self.message = "Cancelled"
+                            self.message_ok = True
+                        else:
+                            self.cfg["enabled"] = True
+                            self.cfg["grab"] = True
+                            ok_cfg, msg_cfg = persist_and_reload(self.cfg)
+                            if not ok_cfg:
+                                self.message_ok = False
+                                self.message = msg_cfg
+                                self.mode = "main"
+                            else:
+                                ok, msg = toggle_safe_mode(False)
+                                self.message_ok = ok
+                                self.message = msg
+                                self.mode = "main"
+                                if ok:
+                                    self._render_main()
+                                    time.sleep(0.25)
+                                    break
+
                 elif self.mode == "safe":
                     if kind in ("ESC", "CTRL+C"):
                         self.mode = "main"
                         self.message = "Cancelled"
                         self.message_ok = True
-                    elif kind in ("UP", "DOWN", "LEFT", "RIGHT"):
+                    elif kind in ("UP", "DOWN", "LEFT", "RIGHT") or (
+                        kind == "CHAR" and val in ("f", "F", "x", "X", "z", "Z", "c", "C")
+                    ):
                         self.safe_choice = 1 - self.safe_choice
                     elif kind == "ENTER":
                         if self.safe_choice == 0:
@@ -896,6 +1078,10 @@ class ExtKBTui:
                             self.message_ok = True
                         else:
                             enable_safe = not self._safe_mode_active()
+                            if not enable_safe and not self.cfg["enabled"]:
+                                self.cfg["enabled"] = True
+                                self.cfg["grab"] = True
+                                persist_and_reload(self.cfg)
                             ok, msg = toggle_safe_mode(enable_safe)
                             self.message_ok = ok
                             self.message = msg
@@ -908,11 +1094,13 @@ class ExtKBTui:
             termios.tcsetattr(fd, termios.TCSADRAIN, old_term)
             sys.stdout.write(RST + "\x1b[?25h\x1b[2J\x1b[H")
             sys.stdout.flush()
-            if dismiss_on_exit and not self._safe_mode_active():
+            if dismiss_on_exit:
                 request_exit_dismiss(load_status(STATUS_PATH))
 
 
 def main() -> None:
+    if len(sys.argv) >= 3 and sys.argv[1] == "--dismiss":
+        raise SystemExit(run_dismiss_worker(sys.argv[2]))
     ExtKBTui().run()
 
 

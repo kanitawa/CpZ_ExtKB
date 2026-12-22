@@ -1,6 +1,9 @@
-"""Generate a crisp 100x100 RGBA transparent PNG icon for APPLaunch (extkb_100.png).
+"""Generate crisp RGBA transparent PNG icons for APPLaunch (100x100) and AppStore (256x256).
 
 Uses pure Python stdlib (zlib + struct) with 4x supersampling for clean edges.
+Outputs:
+  - system/cpz-extkb_100.png (100x100, APPLaunch launcher icon)
+  - assets/cpz_extkb_256.png (256x256, CardputerZero AppStore icon)
 """
 
 from __future__ import annotations
@@ -9,8 +12,6 @@ import struct
 import zlib
 from pathlib import Path
 
-W = 100
-H = 100
 SS = 4  # 4x4 supersampling
 
 
@@ -23,8 +24,7 @@ def in_rounded_rect(x: float, y: float, x0: float, y0: float, x1: float, y1: flo
 
 
 def sample_color(x: float, y: float) -> tuple[int, int, int, int]:
-    # Colors matched to dark CardputerZero APPLaunch launcher cards:
-    # Cyan keyboard outline/body + bright white/yellow USB plug
+    """Sample icon color in normalized [0, 100] x [0, 100] coordinates."""
     CYAN = (56, 189, 248, 255)       # #38BDF8
     DARK_FILL = (15, 23, 42, 255)    # #0F172A
     KEY_FILL = (224, 242, 254, 255)  # #E0F2FE
@@ -34,7 +34,6 @@ def sample_color(x: float, y: float) -> tuple[int, int, int, int]:
 
     # USB plug metal tip (top center)
     if in_rounded_rect(x, y, 44, 6, 56, 15, 1.5):
-        # Two tiny dark pin slots
         if (46.5 <= x <= 48.5 and 8.5 <= y <= 11.5) or (51.5 <= x <= 53.5 and 8.5 <= y <= 11.5):
             return DARK_FILL
         return PLUG_METAL
@@ -49,7 +48,6 @@ def sample_color(x: float, y: float) -> tuple[int, int, int, int]:
 
     # Keyboard outer frame
     if in_rounded_rect(x, y, 8, 37, 92, 88, 10.0):
-        # Keyboard inner dark cavity
         if in_rounded_rect(x, y, 13, 42, 87, 83, 6.0):
             # Row 1: 5 keys
             for i in range(5):
@@ -87,20 +85,22 @@ def write_png(path: Path, width: int, height: int, rgba_rows: list[bytes]) -> No
         + chunk(b"IDAT", zlib.compress(raw, level=9))
         + chunk(b"IEND", b"")
     )
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(png)
 
 
-def main() -> None:
+def render_icon(out_path: Path, size: int) -> None:
     rows: list[bytes] = []
     inv_n = 1.0 / (SS * SS)
-    for py in range(H):
-        row = bytearray(W * 4)
-        for px in range(W):
+    scale = 100.0 / float(size)
+    for py in range(size):
+        row = bytearray(size * 4)
+        for px in range(size):
             ra = ga = ba = aa = 0.0
             for sy in range(SS):
-                y = py + (sy + 0.5) / SS
+                y = (py + (sy + 0.5) / SS) * scale
                 for sx in range(SS):
-                    x = px + (sx + 0.5) / SS
+                    x = (px + (sx + 0.5) / SS) * scale
                     r, g, b, a = sample_color(x, y)
                     af = a / 255.0
                     ra += r * af
@@ -119,9 +119,14 @@ def main() -> None:
             row[idx : idx + 4] = bytes((out_r, out_g, out_b, out_ai))
         rows.append(bytes(row))
 
-    out_path = Path(__file__).resolve().parent.parent / "system" / "extkb_100.png"
-    write_png(out_path, W, H, rows)
-    print(f"Generated {out_path} ({out_path.stat().st_size} bytes)")
+    write_png(out_path, size, size, rows)
+    print(f"Generated {out_path} ({size}x{size}, {out_path.stat().st_size} bytes)")
+
+
+def main() -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    render_icon(repo_root / "system" / "cpz-extkb_100.png", 100)
+    render_icon(repo_root / "assets" / "cpz_extkb_256.png", 256)
 
 
 if __name__ == "__main__":

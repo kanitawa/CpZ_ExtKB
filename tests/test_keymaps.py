@@ -232,7 +232,7 @@ class TestConfig(unittest.TestCase):
 
     def test_legacy_config_without_custom_map_keys(self) -> None:
         norm = config.normalize_config({"enabled": True, "layout": "jp", "grab": True})
-        self.assertEqual(norm, config.DEFAULT_CONFIG)
+        self.assertEqual(norm, {**config.DEFAULT_CONFIG, "enabled": True})
 
     def test_invalid_layout_falls_back_to_default(self) -> None:
         norm = config.normalize_config({"layout": "fr", "enabled": "yes", "custom_map": "bad"})

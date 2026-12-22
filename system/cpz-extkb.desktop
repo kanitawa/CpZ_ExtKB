@@ -2,5 +2,5 @@
 Name=ExtKB
 Exec=/usr/bin/cpz-extkb-tui
 Terminal=true
-Icon=share/images/extkb_100.png
+Icon=share/images/cpz-extkb_100.png
 Type=Application
