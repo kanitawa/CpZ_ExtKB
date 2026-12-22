@@ -49,7 +49,7 @@ fi
 ls -l /dev/input/cpz-merged-kbd
 
 echo "[cpz-extkb] Installing APPLaunch desktop entry and icon..."
-sudo install -m 0644 "$REPO_ROOT/system/cpz-extkb_100.png" /usr/share/APPLaunch/share/images/cpz-extkb_100.png
+sudo install -m 0644 "$REPO_ROOT/assets/cpz_extkb_100.png" /usr/share/APPLaunch/share/images/cpz-extkb_100.png
 sudo install -m 0644 "$REPO_ROOT/system/cpz-extkb.desktop" /usr/share/APPLaunch/applications/cpz-extkb.desktop
 
 echo "[cpz-extkb] Installation complete."

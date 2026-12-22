@@ -1,8 +1,9 @@
-"""Generate crisp RGBA transparent PNG icons for APPLaunch (100x100) and AppStore (256x256).
+"""Generate crisp RGBA transparent PNG icons and vector SVG for APPLaunch and AppStore.
 
 Uses pure Python stdlib (zlib + struct) with 4x supersampling for clean edges.
 Outputs:
-  - system/cpz-extkb_100.png (100x100, APPLaunch launcher icon)
+  - assets/cpz_extkb.svg (scalable vector source, viewBox 0 0 100 100)
+  - assets/cpz_extkb_100.png (100x100, APPLaunch launcher icon)
   - assets/cpz_extkb_256.png (256x256, CardputerZero AppStore icon)
 """
 
@@ -123,9 +124,48 @@ def render_icon(out_path: Path, size: int) -> None:
     print(f"Generated {out_path} ({size}x{size}, {out_path.stat().st_size} bytes)")
 
 
+def write_svg(out_path: Path) -> None:
+    """Emit an exact SVG representation matching sample_color() layering (back-to-front)."""
+    lines = [
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="256" height="256">',
+        '  <!-- Keyboard body -->',
+        '  <rect x="8" y="37" width="84" height="51" rx="10" fill="#38BDF8"/>',
+        '  <rect x="13" y="42" width="74" height="41" rx="6" fill="#0F172A"/>',
+        '  <!-- Row 1 keys -->',
+    ]
+    for i in range(5):
+        kx = 18 + i * 13.5
+        lines.append(f'  <rect x="{kx:g}" y="47" width="10" height="9" rx="2.2" fill="#E0F2FE"/>')
+    lines.append('  <!-- Row 2 keys -->')
+    for i in range(5):
+        kx = 18 + i * 13.5
+        lines.append(f'  <rect x="{kx:g}" y="60" width="10" height="9" rx="2.2" fill="#E0F2FE"/>')
+    lines.extend(
+        [
+            '  <!-- Row 3 keys -->',
+            '  <rect x="18" y="72.5" width="10" height="7" rx="2.2" fill="#38BDF8"/>',
+            '  <rect x="31.5" y="72.5" width="37" height="7" rx="2.2" fill="#E0F2FE"/>',
+            '  <rect x="72" y="72.5" width="10" height="7" rx="2.2" fill="#38BDF8"/>',
+            '  <!-- Cable stem -->',
+            '  <rect x="47.5" y="26" width="5" height="13" rx="1.5" fill="#94A3B8"/>',
+            '  <!-- USB plug hood -->',
+            '  <rect x="41" y="14" width="18" height="13" rx="3" fill="#FACC15"/>',
+            '  <!-- USB plug metal tip and pin slots -->',
+            '  <rect x="44" y="6" width="12" height="9" rx="1.5" fill="#E2E8F0"/>',
+            '  <rect x="46.5" y="8.5" width="2" height="3" fill="#0F172A"/>',
+            '  <rect x="51.5" y="8.5" width="2" height="3" fill="#0F172A"/>',
+            '</svg>',
+        ]
+    )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    print(f"Generated {out_path} ({out_path.stat().st_size} bytes)")
+
+
 def main() -> None:
     repo_root = Path(__file__).resolve().parent.parent
-    render_icon(repo_root / "system" / "cpz-extkb_100.png", 100)
+    write_svg(repo_root / "assets" / "cpz_extkb.svg")
+    render_icon(repo_root / "assets" / "cpz_extkb_100.png", 100)
     render_icon(repo_root / "assets" / "cpz_extkb_256.png", 256)
 
 
